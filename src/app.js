@@ -44,6 +44,9 @@ const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
 const inYear = h => h.date.startsWith(String(S.year));
 const holidayYears = () => [...new Set(S.holidays.filter(h => h.date).map(h => h.date.slice(0, 4)))].sort();
+// True when holiday PDFs were added, but there are no holidays for the roster year.
+const yearClash = () => Object.keys(S.holidayFiles).length > 0 && S.holidays.length > 0 && !S.holidays.some(inYear);
+const CLASH = 'The roster year and the public holiday PDF do not tally.';
 const holidaySets = () => C.expandHolidays(S.holidays.filter(h => h.date), S.rule);
 const editKey = (emp, n) => `${C.keyOf(emp)}|${C.toIso(n)}`;
 const makeCodeAt = sets => (emp, n) => S.edits[editKey(emp, n)] || C.codeFor(emp, n, S.anchor, sets);
@@ -68,7 +71,7 @@ function problems() {
   p.staff = C.staffProblems(chosen());
   if (S.staff.length) {
     const mine = S.holidays.filter(inYear);
-    if (!mine.length && S.holidays.length) p.holidays.push(`There are no public holidays for ${S.year} yet.${holidayYears().length ? ` You have ${holidayYears().join(', ')}.` : ''}`);
+    if (!mine.length && S.holidays.length) p.holidays.push(`${yearClash() ? `${CLASH} ` : ''}There are no public holidays for ${S.year} yet.${holidayYears().length ? ` You have ${holidayYears().join(', ')}.` : ''}`);
     else if (mine.length) for (const col of ['office', 'plant']) if (!mine.some(h => h[col])) p.holidays.push(`No holiday is ticked for ${col} staff.`);
     if (S.holidays.some(h => !h.date)) p.holidays.push('A holiday has no date.');
     if (!S.anchor.date) p.shifts.push('Choose a date.');
@@ -290,11 +293,31 @@ async function addFiles(files) {
     } catch (e) { errors.push(`${f.name}: ${e.message}`); }
   }
   busy = '';
-  if (pdfYears.length && Math.max(...pdfYears) !== S.year) { S.year = Math.max(...pdfYears); said.push(`Year set to ${S.year} from the holiday PDF.`); }
+  // The roster year is never changed here. If it doesn't match, askYear lets the person choose.
+  if (pdfYears.length && !pdfYears.includes(S.year) && !yearClash()) said.push(`The roster year is still ${S.year}.`);
   changed();
-  if (errors.length) $('#drop')?.insertAdjacentHTML('afterend', note(errors, "These weren't added", true));
-  if (said.length) toast(said.length > 2 ? `${said.filter(s => s.endsWith('added.')).length} files added. ${said.filter(s => s.startsWith('Year set')).join('')}` : said.join(' '));
-  if ((pdfYears.length || newStaff) && !errors.length && S.staff.length && S.holidays.some(inYear)) askPeriod();
+  const showErrors = () => { if (errors.length) $('#drop')?.insertAdjacentHTML('afterend', note(errors, "These weren't added", true)); };
+  showErrors();
+  if (said.length) toast(said.length > 2 ? `${said.filter(s => s.endsWith('added.')).length} files added. ${said.filter(s => s.startsWith('The roster year')).join('')}` : said.join(' '));
+  if (pdfYears.length && yearClash()) askYear(showErrors);
+  else if ((pdfYears.length || newStaff) && !errors.length && S.staff.length && S.holidays.some(inYear)) askPeriod();
+}
+// Opens when the roster year and the holiday PDF are for different years. Closing it with Esc keeps the roster year,
+// and no files can be made until the two match. redrawn runs after the page is drawn again.
+function askYear(redrawn = () => {}) {
+  const d = $('#clash'), years = holidayYears();
+  d.innerHTML = `<h2 id="clashtitle">${CLASH}</h2>
+    <p>The roster year is <strong>${S.year}</strong>, but the public holiday PDF is for <strong>${years.join(' and ')}</strong>.</p>
+    <div class="row"><button class="main" data-add>Add the ${S.year} PDF</button>${years.map(y => `<button data-year="${y}">Change the roster year to ${y}</button>`).join('')}</div>`;
+  d.onclick = e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    d.close();
+    if (!b.dataset.year) { actions.browse({ dataset: { kind: '.pdf' } }); return; }
+    S.year = +b.dataset.year; changed(); redrawn();
+    if (S.staff.length && S.period === null) askPeriod();
+  };
+  d.showModal();
 }
 function askPeriod() {
   const d = $('#ask'), next = now.getFullYear() === S.year ? now.getMonth() + 1 : 1;
@@ -373,7 +396,7 @@ document.addEventListener('change', e => {
   if (e.target.closest('dialog')) return;
   const t = e.target, d = t.dataset;
   if (t.id === 'file') { addFiles([...t.files]); t.value = ''; } else if (t.id === 'year') {
-    const y = Math.round(+t.value); if (y >= 2020 && y <= 2100) { S.year = y; changed(); } else t.value = S.year;
+    const y = Math.round(+t.value); if (y >= 2020 && y <= 2100) { S.year = y; changed(); if (yearClash()) askYear(); } else t.value = S.year;
   } else if (t.id === 'month') { month = +t.value; draw(); } else if (t.id === 'period') { S.period = t.value === '' ? null : +t.value; if (S.period) month = S.period; changed(); } else if (t.id === 'adate') { S.anchor.date = goodDate(t.value); changedDate(t); } else if (t.name === 'rule') { S.rule = t.value; changed(); } else if (d.person) {
     const n = t.name, v = t.value; (S.anchor.people[d.person] ||= {})[d.pick] = v; changed(); $(`input[name="${n}"][value=${v}]`).focus(); } else if (d.set) {
     const a = (S.anchor.sites[d.site] ||= {}), n = t.name, v = t.value;

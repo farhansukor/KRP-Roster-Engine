@@ -11,7 +11,7 @@ You can also use it without GitHub: double-click `index.html`.
 **Never add staff lists or rosters to the repository.** `.gitignore` blocks Excel, PDF and archive files when you use Git, but not when you drag files into GitHub's upload page.
 
 ## Use it
-1. **Files:** add the staff registry (Excel) and the public holiday calendar (PDF). HR's three Excel forms are built in, without any staff details.
+1. **Files:** add the staff registry (Excel) and the public holiday calendar (PDF). HR's three Excel forms are built in, without any staff details. If the PDF is for a different year than the roster, the page asks which one to use.
 2. Choose the sites (one or all), and the whole year or one month.
 3. **Staff** and **Holidays:** check them and fix anything marked.
 4. **Shifts:** choose any week and say which shift each site's anchor person works in it. Everyone with the same colour works that shift, and the other colour works the opposite. Or choose **Arrange manually** and set each person.
