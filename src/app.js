@@ -10,7 +10,7 @@ const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0'
 const fresh = () => ({
   year: now.getMonth() >= 9 ? now.getFullYear() + 1 : now.getFullYear(),
   staff: [], staffFile: '', staffNotes: [], holidays: [], holidayFiles: {}, holidayNotes: {}, rule: 'next',
-  anchor: { date: today, sites: {}, people: {} }, site: '', theme: 'hacker', templates: {}, edits: {}, period: null, // period: null = not chosen, 0 = whole year, 1-12 = one month; site: '' = all sites
+  anchor: { date: today, sites: Object.create(null), people: Object.create(null) }, site: '', theme: 'hacker', templates: {}, edits: {}, period: null, // period: null = not chosen, 0 = whole year, 1-12 = one month; site: '' = all sites
 });
 const BUILT_IN = {};
 for (const k of C.SECTION_KEYS) BUILT_IN[k] = await C.readTemplate(Uint8Array.from(atob(FORMS[k]), c => c.charCodeAt(0)));
@@ -45,10 +45,10 @@ const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 const inYear = h => h.date.startsWith(String(S.year));
 const holidayYears = () => [...new Set(S.holidays.filter(h => h.date).map(h => h.date.slice(0, 4)))].sort();
 const holidaySets = () => C.expandHolidays(S.holidays.filter(h => h.date), S.rule);
-const editKey = (emp, n) => `${emp.id}|${C.toIso(n)}`;
+const editKey = (emp, n) => `${C.keyOf(emp)}|${C.toIso(n)}`;
 const makeCodeAt = sets => (emp, n) => S.edits[editKey(emp, n)] || C.codeFor(emp, n, S.anchor, sets);
 const editsThisYear = () => {
-  const ids = new Set(chosen().map(s => s.id));
+  const ids = new Set(chosen().map(C.keyOf));
   return Object.keys(S.edits).filter(k => { const i = k.lastIndexOf('|'); return k.slice(i + 1, i + 5) === String(S.year) && ids.has(k.slice(0, i)); });
 };
 
@@ -57,7 +57,7 @@ const rotating = site => C.inOrder(S.staff.filter(s => s.site === site && C.rota
 const officeDay = () => chosen().filter(s => s.color === 'OfficeDay');
 const isNight = (s, c) => c === 'NL3' || c === 'NL12' || (s.level !== 'E' && (c === 'NL2' || c === 'NL11'));
 const siteName = site => site || 'The unnamed site';
-const anchorOf = site => { const l = rotating(site), id = C.siteAnchor(S.anchor, site).anchor; return l.find(s => s.id === id) || l.find(s => s.color === 'Orange') || l[0]; };
+const anchorOf = site => { const l = rotating(site), id = C.siteAnchor(S.anchor, site).anchor; return l.find(s => C.keyOf(s) === id) || l.find(s => s.color === 'Orange') || l[0]; };
 const flip = v => (v === 'day' ? 'night' : v === 'night' ? 'day' : '');
 
 /* ---------- What still stops a download ---------- */
@@ -76,7 +76,7 @@ function problems() {
       if (C.siteAnchor(S.anchor, site).manual) for (const s of rotating(site)) { if (!C.startShift(s, S.anchor)) p.shifts.push(`Choose day or night for ${s.name || s.id}.`); }
       else if (rotating(site).length && !C.siteAnchor(S.anchor, site).orange) p.shifts.push(`${siteName(site)}: choose the shift for ${anchorOf(site).name || anchorOf(site).id}.`);
     }
-    for (const s of officeDay()) if (!C.personAnchor(S.anchor, s.id).sat) p.shifts.push(`Choose whether ${s.name || s.id} is off on the Saturday of that week.`);
+    for (const s of officeDay()) if (!C.personAnchor(S.anchor, C.keyOf(s)).sat) p.shifts.push(`Choose whether ${s.name || s.id} is off on the Saturday of that week.`);
   }
   if (S.period === null && !Object.values(p).flat().length) p.roster.push('Choose one month or the whole year.');
   return p;
@@ -146,7 +146,7 @@ const views = {
     if (!sites.length && !dayStaff.length) return `<h2>Who is on which shift?</h2><p>${S.staff.length ? 'Nobody here changes shift.' : 'Add your staff registry on the Files tab first.'}</p>`;
     const date = S.anchor.date && C.parseIso(S.anchor.date), monday = date && date - C.weekday(date), saturday = date && monday + 5;
     const pick = (name, data, value, list) => list.map(([v, t]) => `<label class="pick"><input type="radio" name="${name}" ${data} value="${v}"${value === v ? ' checked' : ''}>${t}</label>`).join('');
-    const personPick = (s, key, list) => pick(`${key}-p${S.staff.indexOf(s)}`, `data-person="${esc(s.id)}" data-pick="${key}"`, C.personAnchor(S.anchor, s.id)[key], list);
+    const personPick = (s, key, list) => pick(`${key}-p${S.staff.indexOf(s)}`, `data-person="${esc(C.keyOf(s))}" data-pick="${key}"`, C.personAnchor(S.anchor, C.keyOf(s))[key], list);
     const DAY_NIGHT = [['day', 'Day'], ['night', 'Night']];
     const chips = l => l.map(s => `<span class="chip c-${s.color}">${esc(s.name || s.id)}</span>`).join(' ') || '<span class="soft">Nobody</span>';
     const siteBlock = (site, i) => {
@@ -155,7 +155,7 @@ const views = {
         ${pick(`mode-${i}`, `data-site="${esc(site)}" data-set="manual"`, a.manual ? 'manual' : 'anchor', [['anchor', 'Follow an anchor'], ['manual', 'Arrange manually']])}
         ${a.manual ? `<p>Choose each person's shift for that week. They still swap every week after it. To change single days, use the Roster tab.</p>
           <div class="scroll"><table class="list manual"><tbody>${l.map(s => `<tr><td><span class="chip c-${s.color}">${esc(s.name || s.id)}</span></td><td>${personPick(s, 'start', DAY_NIGHT)}</td></tr>`).join('')}</tbody></table></div>`
-        : `<p><label>Anchor <select data-site="${esc(site)}" data-set="anchor">${options(l.map(s => [s.id, `${s.name || s.id} (${C.GROUPS[s.color]})`]), who.id)}</select></label></p>
+        : `<p><label>Anchor <select data-site="${esc(site)}" data-set="anchor">${options(l.map(s => [C.keyOf(s), `${s.name || s.id} (${C.GROUPS[s.color]})`]), C.keyOf(who))}</select></label></p>
           <fieldset><legend>${esc(who.name || who.id)}'s shift that week</legend>${pick(`shift-${i}`, `data-site="${esc(site)}" data-set="shift"`, C.startShift(who, S.anchor), DAY_NIGHT)}</fieldset>
           ${a.orange ? `<p><strong>Day:</strong> ${chips(on('day'))}</p><p><strong>Night:</strong> ${chips(on('night'))}</p>` : `<p class="soft">Everyone with the same colour works the same shift. The other colour works the opposite.</p>`}`}</section>`;
     };
@@ -166,7 +166,7 @@ const views = {
       ${date ? sites.map(siteBlock).join('') : ''}
       ${dayStaff.length && date ? `<section class="card"><h3>Office day staff</h3>${dayStaff.map(s => `<fieldset><legend>${esc(s.name || s.id)} on ${nice(saturday)}</legend>${personPick(s, 'sat', [['off', 'Off'], ['work', 'Working']])}</fieldset>
         ${s.level === 'E' ? `<fieldset><legend>${esc(s.name || s.id)}'s hours</legend>${personPick(s, 'hours', [['NL1', 'NL1 (0800-1700), Saturday NL10'], ['NL2', 'NL2 (0900-1800), Saturday NL11']])}</fieldset>` : ''}
-        ${C.personAnchor(S.anchor, s.id).sat ? `<p class="soft">First Saturdays off in ${S.year}: ${nextOff(s)}</p>` : ''}`).join('')}</section>` : ''}`;
+        ${C.personAnchor(S.anchor, C.keyOf(s)).sat ? `<p class="soft">First Saturdays off in ${S.year}: ${nextOff(s)}</p>` : ''}`).join('')}</section>` : ''}`;
   },
   roster(p) {
     const blocked = Object.entries(p).filter(([k]) => k !== 'files' && k !== 'roster').flatMap(([, v]) => v);
@@ -232,7 +232,31 @@ addEventListener('pointerdown', () => { pointerDown = true; }, true);
 for (const t of ['pointerup', 'pointercancel']) addEventListener(t, () => { pointerDown = false; }, true);
 const changedSoon = () => { unsaved = true; waiting = true; if (pointerDown) addEventListener('pointerup', () => setTimeout(drawWaiting), { once: true }); else setTimeout(drawWaiting); };
 
+// While a date is typed, the browser reports a change after every digit. Redrawing then would throw away the rest,
+// so a typed date is only drawn after leaving the box or pressing Enter. A date picked with the mouse is drawn at once.
+const goodDate = v => (+v.slice(0, 4) >= 2020 && +v.slice(0, 4) <= 2100 && v.length === 10 ? v : '');
+let typingDate = null;
+const drawDate = () => {
+  const h = typingDate?.dataset.hol && S.holidays[typingDate.dataset.hol];
+  typingDate = null; changedSoon();
+  if (h?.date && !inYear(h)) toast(`${h.name || 'The holiday'} is now in ${h.date.slice(0, 4)}, so it isn't in the ${S.year} list.`);
+};
+const changedDate = t => { unsaved = S.staff.length > 0; const typed = typingDate === t; typingDate = t; if (!typed) drawDate(); };
+addEventListener('keydown', e => { if (e.target.type !== 'date') return; if (e.key === 'Enter') { if (typingDate) drawDate(); } else if (e.key !== 'Tab') typingDate = e.target; });
+addEventListener('focusout', e => { if (typingDate && e.target === typingDate) drawDate(); });
+
 /* ---------- Adding files ---------- */
+// Each person gets a key of their own. Someone already on the page keeps theirs, so their choices and changed days stay.
+let added = 0;
+function giveKeys(staff) {
+  const old = new Map(S.staff.filter(s => s.id).map(s => [s.id, s.key])), used = new Set();
+  const others = new Set(S.staff.map(s => s.key));
+  for (const s of staff) {
+    s.key = old.get(s.id) ?? (others.has(s.id) ? `${s.id}#${++added}` : s.id);
+    if (used.has(s.key)) s.key += `#${++added}`;
+    used.add(s.key);
+  }
+}
 async function addFiles(files) {
   const said = [], errors = [], pdfYears = [];
   let newStaff = false;
@@ -246,10 +270,12 @@ async function addFiles(files) {
         S.holidays = [...S.holidays.filter(h => !h.date.startsWith(String(year))), ...list];
         S.holidayFiles[year] = f.name; S.holidayNotes[year] = notes; pdfYears.push(year);
       } else if (/\.xlsx$/i.test(f.name)) {
-        const rows = await C.readSheet(bytes), has = re => [...rows.values()].some(r => Object.values(r).some(v => re.test(C.str(v))));
+        const rows = await C.findSheet(bytes, isRegistry), has = re => [...rows.values()].some(r => Object.values(r).some(v => re.test(C.str(v))));
         if (isRegistry(rows)) {
+          if (newStaff) throw new Error('Only one staff registry can be used at a time, so this one was left out. Put all sites in one file.');
           const { staff, sites, notes } = await readRegistry(bytes);
-          for (const [site, anchor] of Object.entries(sites)) if (anchor) (S.anchor.sites[site] ||= {}).anchor = anchor;
+          giveKeys(staff);
+          for (const [site, anchor] of Object.entries(sites)) if (anchor) (S.anchor.sites[site] ||= {}).anchor = C.keyOf(staff.find(s => s.id === anchor && s.site === site));
           Object.assign(S, { staff, staffFile: f.name, staffNotes: notes }); newStaff = true;
         } else if (has(/^colou?r code$/i) || (has(/^employee name$/i) && !/^year$/i.test(C.str(rows.get(1)?.A)))) {
           throw new Error('This is an older staff list. Use the staff registry instead. You can download a blank one on this page.');
@@ -297,7 +323,7 @@ const actions = {
   askPeriod: () => askPeriod(),
   missing() { const el = $('.note.bad'); el?.scrollIntoView({ block: 'center' }); },
   theme() { S.theme = S.theme === 'light' ? 'hacker' : 'light'; bar(); },
-  addStaff(b) { find = ''; S.staff.push({ id: '', idIsNumber: false, name: '', level: '', color: '', section: '', site: b.dataset.site }); changed(); $(`[data-staff="${S.staff.length - 1}"]`).focus(); },
+  addStaff(b) { find = ''; S.staff.push({ key: `new#${++added}`, id: '', idIsNumber: false, name: '', level: '', color: '', section: '', site: b.dataset.site }); changed(); $(`[data-staff="${S.staff.length - 1}"]`).focus(); },
   dropStaff(b) { const [s] = S.staff.splice(+b.dataset.i, 1); changed(); toast(`${s.name || 'Person'} removed.`, () => S.staff.splice(+b.dataset.i, 0, s)); },
   async saveStaff() { download(await registryWorkbook(S.staff, Object.fromEntries(C.sitesOf(S.staff).map(x => [x, anchorOf(x)?.id]))), 'Staff Registry.xlsx', XLSX); },
   async blank() { download(await registryWorkbook([]), 'Staff Registry (blank).xlsx', XLSX); },
@@ -348,27 +374,22 @@ document.addEventListener('change', e => {
   const t = e.target, d = t.dataset;
   if (t.id === 'file') { addFiles([...t.files]); t.value = ''; } else if (t.id === 'year') {
     const y = Math.round(+t.value); if (y >= 2020 && y <= 2100) { S.year = y; changed(); } else t.value = S.year;
-  } else if (t.id === 'month') { month = +t.value; draw(); } else if (t.id === 'period') { S.period = t.value === '' ? null : +t.value; if (S.period) month = S.period; changed(); } else if (t.id === 'adate') { S.anchor.date = t.value; changed(); } else if (t.name === 'rule') { S.rule = t.value; changed(); } else if (d.person) {
+  } else if (t.id === 'month') { month = +t.value; draw(); } else if (t.id === 'period') { S.period = t.value === '' ? null : +t.value; if (S.period) month = S.period; changed(); } else if (t.id === 'adate') { S.anchor.date = goodDate(t.value); changedDate(t); } else if (t.name === 'rule') { S.rule = t.value; changed(); } else if (d.person) {
     const n = t.name, v = t.value; (S.anchor.people[d.person] ||= {})[d.pick] = v; changed(); $(`input[name="${n}"][value=${v}]`).focus(); } else if (d.set) {
     const a = (S.anchor.sites[d.site] ||= {}), n = t.name, v = t.value;
     if (d.set === 'anchor') a.anchor = v;
     else if (d.set === 'shift') a.orange = anchorOf(d.site).color === 'Yellow' ? flip(v) : v;
     else {
       // Start the manual arrangement from what the anchor gives now.
-      if (v === 'manual') for (const s of rotating(d.site)) { const p = (S.anchor.people[s.id] ||= {}); p.start ||= C.startShift(s, S.anchor); }
+      if (v === 'manual') for (const s of rotating(d.site)) { const p = (S.anchor.people[C.keyOf(s)] ||= {}); p.start ||= C.startShift(s, S.anchor); }
       a.manual = v === 'manual';
     }
     changed(); if (n) $(`input[name="${n}"][value=${v}]`)?.focus(); } else if (d.staff) {
     const s = S.staff[d.staff], old = s.id;
     s[d.k] = t.value.trim();
-    if (d.k === 'id' && s.id !== old) {
-      s.idIsNumber = false;
-      if (old && S.anchor.people[old]) { S.anchor.people[s.id] = S.anchor.people[old]; delete S.anchor.people[old]; }
-      for (const a of Object.values(S.anchor.sites)) if (old && a.anchor === old) a.anchor = s.id;
-      for (const k of Object.keys(S.edits)) if (old && k.startsWith(old + '|')) { S.edits[s.id + k.slice(old.length)] = S.edits[k]; delete S.edits[k]; }
-    }
+    if (d.k === 'id' && s.id !== old) s.idIsNumber = false;
     S.staffNotes = []; changedSoon();
-  } else if (d.hol) { S.holidays[d.hol][d.k] = t.type === 'checkbox' ? t.checked : t.value.trim(); changedSoon(); }
+  } else if (d.hol && d.k === 'date') { S.holidays[d.hol].date = goodDate(t.value); changedDate(t); } else if (d.hol) { S.holidays[d.hol][d.k] = t.type === 'checkbox' ? t.checked : t.value.trim(); changedSoon(); }
 });
 addEventListener('dragover', e => { e.preventDefault(); $('#drop')?.classList.add('over'); });
 addEventListener('dragleave', e => { if (!e.relatedTarget) $('#drop')?.classList.remove('over'); });

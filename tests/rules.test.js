@@ -63,6 +63,39 @@ test('mistakes in the registry are reported, and a blank one is refused', async 
   assert.equal(C.staffProblems(back).length, 3); // level, worker type, repeated ID
   await assert.rejects(readRegistry(await registryWorkbook([])), /empty/);
 });
+test('sites whose names differ only in capitals are one site, and every list is read', async () => {
+  const at = (site, i) => ({ ...person('Orange'), id: `P${i}`, name: `P${i}`, site });
+  const many = await readRegistry(await registryWorkbook(Array.from({ length: 70 }, (_, i) => at(`S${i}`, i))));
+  assert.equal(C.sitesOf(many.staff).length, 70);
+  const two = await readRegistry(await registryWorkbook([at('KJG', 1), at('kjg', 2)]));
+  assert.deepEqual([C.sitesOf(two.staff), two.notes], [['KJG'], ['KJG is used for two lists. They were joined.']]);
+  const odd = await readRegistry(await registryWorkbook([at('constructor', 1), at('__proto__', 2)], { constructor: 'P1' }));
+  assert.deepEqual([odd.notes, odd.sites.constructor], [[], 'P1']);
+});
+test('no two sites share a folder', async () => {
+  assert.deepEqual([...C.siteFolders(['A/B', 'A:B', 'a-b', '..', 'KJG']).values()], ['A-B', 'A-B (2)', 'a-b (3)', 'Site', 'KJG']);
+  const templates = { local: await C.readTemplate(Buffer.from(FORMS.local, 'base64')) };
+  const staff = [{ ...person('Red'), site: 'A/B' }, { ...person('Red'), id: '2', site: 'A:B' }];
+  const z = await JSZip.loadAsync((await C.buildZip({ staff, templates, year: 2027, month: 1, codeAt: () => 'NL1' })).bytes);
+  assert.equal(Object.keys(z.files).filter(f => f.endsWith('.xlsx')).length, 2);
+});
+test('hidden characters and Excel errors in the registry are caught', async () => {
+  const staff = [person('Green'), { ...person('Green'), id: 'Green\u200b', name: 'Two\nLines_x000D_' }, { ...person('Red'), id: '#N/A' }];
+  const { staff: back } = await readRegistry(await registryWorkbook(staff));
+  assert.ok(back.some(s => s.name === 'Two Lines_x000D_')); // typed text stays as typed
+  const found = C.staffProblems(back);
+  assert.ok(found.some(x => /same employee ID/.test(x)) && found.some(x => /Excel error/.test(x)) && found.length === 2, found.join());
+});
+test('the registry is found when it isn\'t the first sheet', async () => {
+  const zip = await JSZip.loadAsync(await registryWorkbook([person('Red')])), wb = await zip.file('xl/workbook.xml').async('string');
+  zip.file('xl/workbook.xml', wb.replace(/(<sheet name="Staff Registry"[^>]*>)(<sheet [^>]*>)/, '$2$1'));
+  assert.equal((await readRegistry(await zip.generateAsync({ type: 'uint8array' }))).staff.length, 1);
+});
+test('an anchor who shares a name is saved by employee ID', async () => {
+  const staff = [person('Orange'), { ...person('Orange'), id: 'second' }];
+  const { sites, notes } = await readRegistry(await registryWorkbook(staff, { A: 'second' }));
+  assert.deepEqual([sites, notes], [{ A: 'second' }, []]);
+});
 test('each site keeps its own rotation', () => {
   const anchors = { date: '2026-12-23', sites: { A: { orange: 'day' }, B: { orange: 'night' } } }, n = C.parseIso('2026-12-22');
   assert.equal(C.codeFor(person('Orange'), n, anchors, none), 'NL1');

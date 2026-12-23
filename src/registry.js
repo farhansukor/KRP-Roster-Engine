@@ -3,21 +3,26 @@
 //   Add | Employee ID | Employee Name | Level | Worker Type | Group
 // with the site name and its anchor person above the headings.
 import JSZip from 'jszip';
-import { COLORS, GROUPS, LEVELS, SECTIONS, SECTION_KEYS, colLetter, encode, inOrder, readSheet, rotates, sitesOf, str } from './core.js';
+import { COLORS, GROUPS, LEVELS, SECTIONS, SECTION_KEYS, colLetter, encode, findSheet, inOrder, rotates, sitesOf, str } from './core.js';
 
 const SHEET = 'Staff Registry', ROWS = 150, SITE = 4, ANCHOR = 5, HEAD = 7, FIRST = HEAD + 1, WIDTH = 7;
 const HEADINGS = ['Add', 'Employee ID', 'Employee Name', 'Level', 'Worker Type', 'Group'];
 const same = (a, b) => str(a).toLowerCase() === b.toLowerCase();
+// Pasted text can carry line breaks and characters nobody can see, which would hide a repeated ID or a wrong name.
+const clean = v => str(str(v).replace(/[\u00ad\u200b\u2060\ufeff]/g, '').replace(/[\u0000-\u001f\u007f\u00a0]+/g, ' '));
+const cleanId = v => clean(v).replace(/[\u200c-\u200f]/g, '');
 
 /* ---------- Reading ---------- */
 export const isRegistry = rows => [...rows.values()].some(r => Object.values(r).some(v => same(v, 'Employee ID')) && Object.values(r).some(v => same(v, 'Level')));
 
 // Returns { staff, sites: { [site]: anchor's employee ID }, notes }.
 export async function readRegistry(bytes) {
-  const rows = await readSheet(bytes), staff = [], sites = {}, notes = [], last = Math.max(0, ...rows.keys());
-  const letters = Array.from({ length: 400 }, (_, i) => colLetter(i + 1));
+  const rows = await findSheet(bytes, isRegistry), staff = [], sites = new Map(), notes = [], last = [...rows.keys()].reduce((a, b) => Math.max(a, b), 0);
   const head = [...rows].find(([, r]) => Object.values(r).some(v => same(v, 'Employee ID')) && Object.values(r).some(v => same(v, 'Level')))?.[0];
   if (!head) throw new Error('This isn\'t the staff registry. It needs the headings Employee ID, Employee Name, Level, Worker Type and Group.');
+  const inHead = new Set(Object.keys(rows.get(head))), letters = [];
+  for (let i = 1; inHead.size; i++) { letters.push(colLetter(i)); inHead.delete(colLetter(i)); }
+  letters.push(colLetter(letters.length + 1)); // the site name sits one column right of the first heading
   const starts = letters.map((c, i) => i).filter(i => same(rows.get(head)[letters[i]], 'Employee ID'));
   starts.forEach((start, b) => {
     const cols = {};
@@ -28,13 +33,15 @@ export async function readRegistry(bytes) {
     const missing = HEADINGS.slice(1).filter(h => !cols[h]);
     let site = '', anchor = '';
     for (let r = 1; r < head; r++) {
-      const row = rows.get(r) || {}, value = str(row[letters[start + 1]]);
+      const row = rows.get(r) || {}, value = clean(row[letters[start + 1]]);
       if (same(row[letters[start]], 'Site')) site = value;
       if (same(row[letters[start]], 'Anchor')) anchor = value;
     }
+    // KJG and kjg are one site: Windows would put both in the same folder.
+    site = [...sites.keys()].find(s => same(s, site)) ?? site;
     const people = [];
     for (let r = head + 1; r <= last; r++) {
-      const row = rows.get(r) || {}, get = h => str(row[cols[h]]), id = get('Employee ID'), name = get('Employee Name');
+      const row = rows.get(r) || {}, get = h => clean(row[cols[h]]), id = cleanId(row[cols['Employee ID']]), name = get('Employee Name');
       if (!id && !name) continue;
       const type = get('Worker Type'), group = get('Group'), level = get('Level').toUpperCase();
       people.push({
@@ -47,17 +54,17 @@ export async function readRegistry(bytes) {
     if (!people.length) return;
     if (missing.length) notes.push(`${site || 'A site'}: the heading ${missing.join(', ')} is missing.`);
     if (!site) notes.push(`${colLetter(start + 2)}${SITE}: type the site name above ${people[0].name || people[0].id}'s list.`);
-    if (site && sites[site] !== undefined) notes.push(`${site} is used for two lists. They were joined.`);
+    if (site && sites.has(site)) notes.push(`${site} is used for two lists. They were joined.`);
     staff.push(...inOrder(people));
     const matches = people.filter(p => same(p.name, anchor) || same(p.id, anchor));
-    if (!anchor || matches.length === 1 && rotates(matches[0])) sites[site] ||= matches[0]?.id || '';
+    if (!anchor || matches.length === 1 && rotates(matches[0])) sites.set(site, sites.get(site) || matches[0]?.id || '');
     else {
-      sites[site] ||= '';
+      sites.set(site, sites.get(site) || '');
       notes.push(`${site}: the anchor ${anchor} ${!matches.length ? "isn't in the list" : matches.length > 1 ? 'matches more than one person' : "isn't in the Orange or Yellow group"}. Choose another on the Shifts tab.`);
     }
   });
   if (!staff.length) throw new Error('This staff registry is empty. Add your staff to it first.');
-  return { staff, sites, notes };
+  return { staff, sites: Object.fromEntries(sites), notes };
 }
 
 /* ---------- Writing ---------- */
@@ -87,7 +94,8 @@ const GUIDE = [
 export async function registryWorkbook(staff, anchors = {}) {
   const blocks = sitesOf(staff).map(site => {
     const people = SECTION_KEYS.flatMap(k => inOrder(staff.filter(s => s.site === site && s.section === k))).concat(staff.filter(s => s.site === site && !SECTIONS[s.section]));
-    return { site, people, anchor: people.find(p => p.id === anchors[site])?.name || '' };
+    const who = people.find(p => p.id === anchors[site]), unique = who && people.filter(p => same(p.name, who.name)).length === 1;
+    return { site, people, anchor: (unique ? who.name : who?.id) || '' };
   });
   do blocks.push({ site: '', people: [], anchor: '' }); while (blocks.length < 4);
   const rowsPer = Math.max(ROWS, ...blocks.map(b => b.people.length + 50)), end = FIRST + rowsPer - 1;

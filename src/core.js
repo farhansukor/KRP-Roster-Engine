@@ -54,19 +54,21 @@ export function expandHolidays(list, rule) {
 
 /* ---------- Shift rules ---------- */
 const flip = s => (s === 'day' ? 'night' : 'day');
-// anchors = { date, sites: { [site]: { orange, anchor, manual } }, people: { [id]: { sat, hours, start } } }
+// anchors = { date, sites: { [site]: { orange, anchor, manual } }, people: { [keyOf(emp)]: { sat, hours, start } } }
 // date is any day in the week that the choices below describe.
 //   orange: the Orange group's shift that week ('day' or 'night'); Yellow is always the opposite.
-//   anchor: the ID of the person the page asks about. Only the page uses it.
+//   anchor: the keyOf() of the person the page asks about. Only the page uses it.
 //   manual: true means each person's own start shift is used instead of their colour.
 //   sat ('off' or 'work') and hours ('NL1' or 'NL2') are for Office day staff.
 export const siteAnchor = (anchors, site) => ({ orange: '', anchor: '', manual: false, ...anchors.sites[site] });
+// Shift choices and changed days belong to keyOf(emp), which stays the same while an employee ID is being corrected on the page.
+export const keyOf = emp => emp.key ?? emp.id;
 export const personAnchor = (anchors, id) => ({ sat: '', hours: 'NL1', start: '', ...anchors.people?.[id] });
 const oddWeek = (n, anchors) => Math.abs(weekNo(n) - weekNo(parseIso(anchors.date))) % 2 === 1;
 // The shift in the anchor week, or '' if it hasn't been chosen.
 export function startShift(emp, anchors) {
   const { orange, manual } = siteAnchor(anchors, emp.site);
-  if (manual) return personAnchor(anchors, emp.id).start;
+  if (manual) return personAnchor(anchors, keyOf(emp)).start;
   return orange && emp.color === 'Yellow' ? flip(orange) : orange;
 }
 export function shiftOf(emp, n, anchors) {
@@ -80,7 +82,7 @@ export function codeFor(emp, n, anchors, holidays) {
   if (holidays[office ? 'office' : 'plant'].has(n)) return 'PH';
   if (emp.color === 'Red') return sat ? 'RD' : office ? 'NL2' : 'NL1';
   if (emp.color === 'OfficeDay') { // day shift only, every other Saturday off
-    const { sat: first, hours } = personAnchor(anchors, emp.id), late = office && hours === 'NL2'; // for NE, NL2 is the night shift
+    const { sat: first, hours } = personAnchor(anchors, keyOf(emp)), late = office && hours === 'NL2'; // for NE, NL2 is the night shift
     if (!sat) return late ? 'NL2' : 'NL1';
     return (first === 'off') !== oddWeek(n, anchors) ? 'OD' : late ? 'NL11' : 'NL10';
   }
@@ -90,10 +92,12 @@ export function codeFor(emp, n, anchors, holidays) {
 }
 
 /* ---------- Reading Excel ---------- */
-const decode = s => s.replace(/&#x([0-9a-f]+);/gi, (_, x) => String.fromCodePoint(parseInt(x, 16)))
+// Excel writes a control character as _x000D_, and typed text that looks like that as _x005F_x000D_.
+const decode = s => s.replace(/_x([0-9a-f]{4})_/gi, (_, x) => String.fromCharCode(parseInt(x, 16))).replace(/&#x([0-9a-f]+);/gi, (_, x) => String.fromCodePoint(parseInt(x, 16)))
   .replace(/&#(\d+);/g, (_, x) => String.fromCodePoint(+x))
   .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
 export const encode = s => String(s).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '')
+  .replace(/_(?=x[0-9a-f]{4}_)/gi, '_x005F_')
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const attr = (s, name) => (s.match(new RegExp(`(?:^|\\s)${name}="([^"]*)"`)) || [])[1];
 const textOf = xml => [...xml.replace(/<rPh\b[\s\S]*?<\/rPh>/g, '').matchAll(/<t\b[^>]*?(?:\/>|>([\s\S]*?)<\/t>)/g)]
@@ -101,19 +105,21 @@ const textOf = xml => [...xml.replace(/<rPh\b[\s\S]*?<\/rPh>/g, '').matchAll(/<t
 const ROW = /<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g;
 const CELL = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
 
-async function openBook(bytes) {
+async function openBook(bytes, sheet = 0) {
   let zip;
   try { zip = await JSZip.loadAsync(bytes); } catch { throw new Error("This isn't a readable .xlsx file. If it has a password, remove it first."); }
   const wb = await zip.file('xl/workbook.xml')?.async('string');
   const rels = await zip.file('xl/_rels/workbook.xml.rels')?.async('string');
   if (!wb || !rels) throw new Error("This isn't a readable .xlsx file. If it has a password, remove it first.");
-  const rid = attr(wb.match(/<sheet\b[^>]*>/)[0], 'r:id');
+  const sheets = wb.match(/<sheet\b[^>]*>/g) || [];
+  if (!sheets[sheet]) throw new Error('This Excel file has no sheets.');
+  const rid = attr(sheets[sheet], 'r:id');
   const rel = [...rels.matchAll(/<Relationship\b[^>]*>/g)].map(m => m[0]).find(r => attr(r, 'Id') === rid);
   const target = attr(rel, 'Target');
   const path = target.startsWith('/') ? target.slice(1) : 'xl/' + target;
   const sst = await zip.file('xl/sharedStrings.xml')?.async('string') || '';
   const strings = [...sst.matchAll(/<si\b[^>]*?(?:\/>|>([\s\S]*?)<\/si>)/g)].map(m => textOf(m[1] || ''));
-  return { zip, path, xml: await zip.file(path).async('string'), strings };
+  return { zip, path, xml: await zip.file(path).async('string'), strings, count: sheets.length };
 }
 function cellValue(attrs, body, strings) {
   const t = attr(attrs, 't');
@@ -126,6 +132,16 @@ function cellValue(attrs, body, strings) {
 }
 // Returns Map(rowNumber -> { A: value, B: value, ... }) for the first sheet.
 export async function readSheet(bytes) { return sheetRows(await openBook(bytes)); }
+// The first sheet that passes the test, wherever it is in the file, or else the first sheet.
+export async function findSheet(bytes, test) {
+  const book = await openBook(bytes), first = sheetRows(book);
+  if (test(first)) return first;
+  for (let i = 1; i < book.count; i++) {
+    const rows = sheetRows(await openBook(bytes, i));
+    if (test(rows)) return rows;
+  }
+  return first;
+}
 function sheetRows({ xml, strings }) {
   const rows = new Map();
   for (const m of xml.matchAll(ROW)) {
@@ -143,12 +159,14 @@ export const str = v => (v === undefined || v === null ? '' : String(v).trim());
 /* ---------- Staff ---------- */
 // Keeps the list order inside each group, so a person added at the bottom of the registry joins their own colour.
 export const inOrder = staff => [...staff].sort((a, b) => (COLORS.indexOf(a.color) + 1 || 99) - (COLORS.indexOf(b.color) + 1 || 99));
+const EXCEL_ERROR = /^#(?:N\/A|REF!|NAME\?|VALUE!|DIV\/0!|NULL!|NUM!)$/i;
 export function staffProblems(staff) {
   const out = [], seen = new Map();
   staff.forEach((s, i) => {
     const who = s.name || s.id || `Staff row ${i + 1}`;
     if (!s.id) out.push(`${who} has no employee ID.`);
     if (!s.name) out.push(`${who} has no name.`);
+    if (EXCEL_ERROR.test(s.id) || EXCEL_ERROR.test(s.name)) out.push(`${who}${s.site ? ` at ${s.site}` : ''} has an Excel error instead of an ID or name.`);
     if (!COLORS.includes(s.color)) out.push(`${who} needs a group.`);
     if (!LEVELS.includes(s.level)) out.push(`${who} needs a level, E or NE.`);
     if (!SECTIONS[s.section]) out.push(`${who} needs a worker type.`);
@@ -333,12 +351,23 @@ export function filePlan(staff) {
     site, key, i, people: inOrder(staff.filter(s => s.section === key && s.site === site)),
   }))).filter(f => f.people.length);
 }
+// One folder per site. Two names that Windows would treat as the same folder get a number, so no file replaces another.
+export function siteFolders(sites) {
+  const used = new Set(), out = new Map();
+  for (const site of sites) {
+    const base = [...site.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-')].slice(0, 60).join('').replace(/^[. ]+|[. ]+$/g, '') || 'Site';
+    let name = base;
+    for (let i = 2; used.has(name.toLowerCase()); i++) name = `${base} (${i})`;
+    used.add(name.toLowerCase()); out.set(site, name);
+  }
+  return out;
+}
 // month 0 means the whole year. Layout: Site_Roster_2027 / 01 Jan / 1) Jan Local Roster.xlsx
 // Numbers are fixed (January 1-3, February 4-6, ...), so number 4 is February Local at every site.
 export async function buildZip({ staff, templates, year, month, codeAt, onProgress = () => {} }) {
   const zip = new JSZip(), plan = filePlan(staff);
   const months = month ? [month] : MONTHS.map((_, i) => i + 1), total = months.length * plan.length;
-  const safe = s => s.replace(/[\\/:*?"<>|]/g, '-').trim();
+  const folders = siteFolders(sitesOf(staff));
   let done = 0;
   for (const { site, key, i, people } of plan) {
     for (const m of months) {
@@ -346,12 +375,12 @@ export async function buildZip({ staff, templates, year, month, codeAt, onProgre
       const bytes = await fillTemplate(templates[key], people, year, m, codeAt);
       const wrong = await checkFile(bytes, people, year, m, codeAt);
       if (wrong) throw new Error(`${site} ${name} didn't pass its check: ${wrong}. Nothing was downloaded.`);
-      zip.file(`${safe(site)}_Roster_${year}/${String(m).padStart(2, '0')} ${SHORT[m - 1]}/${name}`, bytes);
+      zip.file(`${folders.get(site)}_Roster_${year}/${String(m).padStart(2, '0')} ${SHORT[m - 1]}/${name}`, bytes);
       onProgress(++done, total, `${site}/${SHORT[m - 1]}/${name}`);
       await new Promise(r => setTimeout(r));
     }
   }
   if (!month) zip.file(`All_Staff_Roster_${year}.xlsx`, await yearRoster(staff, year, codeAt));
-  const sites = sitesOf(staff), name = `${sites.length === 1 ? safe(sites[0]) + '_' : ''}Roster_${year}${month ? '_' + SHORT[month - 1] : ''}.zip`;
+  const sites = sitesOf(staff), name = `${sites.length === 1 ? folders.get(sites[0]) + '_' : ''}Roster_${year}${month ? '_' + SHORT[month - 1] : ''}.zip`;
   return { bytes: await zip.generateAsync({ type: 'uint8array' }), files: total, name };
 }
