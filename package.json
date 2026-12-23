@@ -1,0 +1,7 @@
+{
+  "name": "roster-generator",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "node build.mjs", "test": "node --test" },
+  "devDependencies": { "esbuild": "0.28.2", "jszip": "3.10.2", "pdfjs-dist": "6.5.438" }
+}

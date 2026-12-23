@@ -1,0 +1,8 @@
+# Staff data must never go to GitHub.
+*.xlsx
+*.xls
+*.csv
+*.pdf
+*.zip
+*.rar
+node_modules/
