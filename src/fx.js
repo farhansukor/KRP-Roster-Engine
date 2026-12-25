@@ -29,29 +29,23 @@ export function rain(canvas) {
   return () => { cancelAnimationFrame(frame); removeEventListener('resize', fit); };
 }
 
-// lines: [what, result]. Any key, click or tap skips it.
+// lines: [what, result]. It always plays to the end; keys, clicks and taps don't skip it.
 export async function boot(lines) {
   if (calm()) return;
   const el = $('#boot'), log = $('#boot pre'), fill = $('#boot .meter i');
-  el.hidden = false;
+  const behind = [...document.body.children].filter(x => x !== el);
+  el.hidden = false; behind.forEach(x => { x.inert = true; }); // so keys can't press buttons nobody can see yet
   const stop = rain($('#boot canvas'));
-  let skip;
-  const skipped = new Promise(r => { skip = r; });
-  for (const t of ['pointerdown', 'keydown']) addEventListener(t, skip, { once: true });
-  const play = async () => {
-    for (const [i, [what, result]] of lines.entries()) {
-      log.append(`> ${what} ${'.'.repeat(Math.max(2, 24 - what.length))} `);
-      await wait(130);
-      const b = document.createElement('b'); b.textContent = result; log.append(b, '\n');
-      fill.style.width = `${(i + 1) / lines.length * 100}%`;
-      await wait(170);
-    }
-    const done = document.createElement('strong'); done.textContent = 'ACCESS GRANTED'; log.append('\n', done);
-    await wait(500);
-  };
-  await Promise.race([play(), skipped]);
-  for (const t of ['pointerdown', 'keydown']) removeEventListener(t, skip);
-  el.classList.add('out'); await wait(250); stop(); el.hidden = true;
+  for (const [i, [what, result]] of lines.entries()) {
+    log.append(`> ${what} ${'.'.repeat(Math.max(2, 24 - what.length))} `);
+    await wait(130);
+    const b = document.createElement('b'); b.textContent = result; log.append(b, '\n');
+    fill.style.width = `${(i + 1) / lines.length * 100}%`;
+    await wait(170);
+  }
+  const done = document.createElement('strong'); done.textContent = 'ACCESS GRANTED'; log.append('\n', done);
+  await wait(500);
+  el.classList.add('out'); await wait(250); stop(); el.hidden = true; behind.forEach(x => { x.inert = false; });
 }
 
 // The screen shown while files are made. Returns functions to report progress and the end.
